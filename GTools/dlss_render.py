@@ -12,13 +12,15 @@ final-render denoiser does not accept it. So this captures the viewport instead:
      passes, and it is saved as PNG. A POST_PIXEL draw handler can't be used: it only sees the
      overlay layer, the Cycles picture is composited afterwards. The modal operator eats all
      events but Esc, so no menu or tooltip opens on top while it runs.
-  3. Animations can be turned into an MP4 through a temporary scene's sequencer.
+  3. Animations can be turned into an MP4 through a temporary scene's sequencer, and the
+     frames can be stacked as layers of a PSD in Photoshop (first frame at the bottom).
 
 Everything changed in the view and the scene is restored at the end or on Esc. What you
 get is what the viewport shows (display transform applied, no compositor, no motion blur).
 """
 
 import os
+import subprocess
 import tempfile
 import time
 
@@ -26,6 +28,8 @@ import bpy
 import numpy as np
 from bpy.props import BoolProperty, FloatProperty, PointerProperty, StringProperty
 from bpy_extras import view3d_utils
+
+from .photoshop_bridge import find_photoshop, write_jsx
 
 ADDON_ID = __package__
 
@@ -44,6 +48,11 @@ class GTOOLS_DLSSSettings(bpy.types.PropertyGroup):
     )
     make_movie: BoolProperty(
         name="Make MP4", description="Also join the animation frames into an H.264 MP4", default=True)
+    open_photoshop: BoolProperty(
+        name="Open in Photoshop",
+        description="Stack the frames as layers of one document in Photoshop, first frame at the bottom "
+                    "and the last on top, and save a PSD next to the PNGs",
+        default=False)
 
 
 def _settings(context):
@@ -178,6 +187,14 @@ def encode_mp4(frames, movie_path, fps, fps_base):
         bpy.ops.render.render(animation=True, scene=tmp.name)
     finally:
         bpy.data.scenes.remove(tmp)
+
+
+def frame_layers(paths, frames):
+    """Layers for write_jsx (top layer first): the last frame on top, the first at the bottom,
+    each named after its frame number."""
+    layers = [(path, str(frame), True) for path, frame in zip(paths, frames)]
+    layers.reverse()
+    return layers
 
 
 class GTOOLS_OT_dlss_render(bpy.types.Operator):
@@ -430,6 +447,10 @@ class GTOOLS_OT_dlss_render(bpy.types.Operator):
                 self.report({'WARNING'}, "Frames saved, but the MP4 failed: %s" % e)
                 movie = None
 
+        sent = False
+        if self.saved and not cancelled and _settings(context).open_photoshop:
+            sent = self._send_to_photoshop(context)
+
         if self.saved:
             h, w = _read_png(self.saved[0]).shape[:2]
             size = "%d × %d" % (w, h)
@@ -439,9 +460,29 @@ class GTOOLS_OT_dlss_render(bpy.types.Operator):
                                                    movie or self.folder)
             if self.slow:
                 msg += " (%d hit the Max Wait)" % self.slow
+            if sent:
+                msg += ", sent to Photoshop"
             self.report({'WARNING'} if cancelled else {'INFO'}, ("Stopped. " if cancelled else "") + msg)
         elif cancelled:
             self.report({'WARNING'}, "DLSS Render stopped")
+
+    def _send_to_photoshop(self, context):
+        """Open the saved frames as layers of one PSD: first frame at the bottom, last on top,
+        every layer named after its frame number."""
+        ps = find_photoshop(context)
+        if ps is None:
+            self.report({'WARNING'}, "Photoshop not found (set its path in the G-Tools preferences)")
+            return False
+        layers = frame_layers(self.saved, self.frames)
+        base = os.path.basename(os.path.normpath(self.folder))
+        jsx = os.path.join(self.folder, base + ".jsx")
+        write_jsx(jsx, layers, os.path.join(self.folder, base + ".psd"))
+        try:
+            subprocess.Popen([ps, jsx])
+        except OSError as e:
+            self.report({'WARNING'}, "Could not start Photoshop: %s" % e)
+            return False
+        return True
 
 
 class VIEW3D_PT_gtools_dlss(bpy.types.Panel):
@@ -475,6 +516,7 @@ class VIEW3D_PT_gtools_dlss(bpy.types.Panel):
         sub.prop(scene, "frame_start", text="Frames")
         sub.prop(scene, "frame_end", text="End")
         col.prop(s, "make_movie")
+        col.prop(s, "open_photoshop")
 
         row = layout.row(align=True)
         row.scale_y = 1.5

@@ -138,7 +138,8 @@ GUIDE = (
          "DLSS in the viewport, so this renders through the 3D View: camera view, Rendered shading with "
          "the DLSS denoiser, overlays and side panels hidden, camera zoomed 1:1 to the render resolution. "
          "Every frame waits until the viewport stops changing (or Max Wait), is saved as PNG, and an "
-         "animation can be joined into an MP4. Samples and Upscale Mode are the viewport ones. Needs "
+         "animation can be joined into an MP4. Open in Photoshop stacks the frames as layers of one PSD "
+         "(first frame at the bottom, last on top, each layer named after its frame). Samples and Upscale Mode are the viewport ones. Needs "
          "Cycles, Blender 5.3 and an NVIDIA RTX card with OptiX or CUDA enabled. If the camera frame does "
          "not fit in the 3D View, the output is smaller: maximize the 3D View first. Esc stops it; the "
          "view and settings are put back. Only what the viewport shows: no compositor, no motion blur."),
