@@ -77,6 +77,13 @@ def _build_node_group():
     iface.new_socket("Decal Material", in_out='INPUT', socket_type='NodeSocketMaterial')
 
     b = _Builder(ng)
+    # Sections: each becomes a labelled frame, laid out left to right (see _tidy)
+    sections = []
+
+    def section(title):
+        sections.append((title, len(ng.nodes)))
+
+    section("Settings")
     b.column(-2400)
     gin = b.node('NodeGroupInput')
     out = {s.name: s for s in gin.outputs}
@@ -99,6 +106,7 @@ def _build_node_group():
         b.link(v, n.inputs[0])
         return _sock(n.outputs, "Vector")
 
+    section("Per edge: direction and faces")
     # Per edge (evaluated on the edge domain)
     b.column(-2100)
     ev = b.node('GeometryNodeInputMeshEdgeVertices')
@@ -141,6 +149,7 @@ def _build_node_group():
         sides.append((normal, inward))
     edge_normal = normalize(b.vec('ADD', sides[0][0], sides[1][0]))
 
+    section("Hard edges")
     # Hard edges
     b.column(-1200)
     angle = b.node('GeometryNodeInputMeshEdgeAngle')
@@ -180,6 +189,7 @@ def _build_node_group():
     _sock(sharpened.inputs, "Shade Smooth").default_value = False
     geo_sharp = _sock(sharpened.outputs, "Mesh")
 
+    section("Mitres (where strips meet)")
     # Mitres: where the next edge of the same face is hard too, the strip's inner side
     # is cut back by width / tan(corner angle / 2), so both strips meet on the bisector
     # instead of overlapping (and flickering).
@@ -284,6 +294,7 @@ def _build_node_group():
         n_ca, n_cb = corner_normals
         smooth_normals.append((b.switch('VECTOR', a_is_1, n_cb, n_ca), b.switch('VECTOR', a_is_1, n_ca, n_cb)))
 
+    section("Edge data onto points")
     # Edge data onto the mesh (a copy for the decals), then one point per hard edge
     b.column(-900)
     g = geo
@@ -321,6 +332,7 @@ def _build_node_group():
     b.link(hard, _sock(m2p.inputs, "Selection"))
     points = _sock(m2p.outputs, "Points")
 
+    section("Strip templates")
     # Unit strips: X along the edge (-0.5..0.5), Y inwards (0..1); gt_ed_t = Y,
     # gt_ed_x = X, gt_ed_cols = number of columns. Smooth: 4 columns x 2 rows (two
     # of the columns get placed one width in from each end, so a corner's rounding
@@ -365,6 +377,7 @@ def _build_node_group():
     level = math_op('MINIMUM', level, float(len(WORN_COLS) - 1))
     pick = b.switch('INT', is_worn, 0, math_op('ADD', level, 1.0))
 
+    section("Strips on every edge")
     b.column(-300)
     halves = []
     for k in (0, 1):
@@ -398,6 +411,7 @@ def _build_node_group():
     join = b.node('GeometryNodeJoinGeometry')
     for h in reversed(halves):
         b.link(h, join.inputs[0])
+    section("Jitter (worn)")
     # Worn: jitter the grid (along the edge everywhere but the ends, across on the
     # inner rows), so once it is triangulated the chips break along irregular
     # triangles instead of a regular quad grid.
@@ -419,6 +433,7 @@ def _build_node_group():
     t_in = named("gt_ed_t", 'FLOAT')        # 0 at the edge, 1 at the inner side
     length_p = named("gt_ed_len", 'FLOAT')
     u = math_op('ADD', named("gt_ed_x", 'FLOAT'), 0.5)  # 0..1 along the edge (vertex 1 -> 2)
+    section("Along the edge")
     # Smooth: the 4 columns go to 0, a, 1 - a, 1 with a = width / length (at most
     # half), so a corner's rounding only bends the last width of the strip, like a
     # real rounded box. Worn: columns stay evenly spread (for the noise).
@@ -433,6 +448,7 @@ def _build_node_group():
     mapped = b.switch('FLOAT', lo, b.switch('FLOAT', hi, seg2, seg3), seg1)
     s_par = b.switch('FLOAT', is_worn, mapped, u)
     shift_along = math_op('MULTIPLY', math_op('SUBTRACT', s_par, u), length_p)
+    section("Bevel normals")
     # Normals: at the edge, the average of both faces' (smooth) normals, turning into
     # the corner's vertex normal within one width of a mitred end; at the inner side,
     # this face's normal. Neighbouring strips share them: no steps or creases.
@@ -452,6 +468,7 @@ def _build_node_group():
                              b.vec('ADD', scaled(b.vec('SUBTRACT', e1, p1), w_a), scaled(b.vec('SUBTRACT', e2, p2), w_b))))
     n_face = normalize(b.lerp(named("gt_ed_mf1"), named("gt_ed_mf2"), s_par))
     nrm_smooth = normalize(b.lerp(n_edge, n_face, t_in))
+    section("Wear: chips")
     # Wear (concrete-like): noise on the surface bites into the strip (narrower in
     # chips) and roughens its normals near the edge, fading out towards the face.
     noise = b.node('ShaderNodeTexNoise')
@@ -491,6 +508,7 @@ def _build_node_group():
                    out["Wear"])
     strip_width = math_op('MULTIPLY', out["Width"], named("gt_ed_ff", 'FLOAT'))
     bite = scaled(named("gt_ed_df"), math_op('MULTIPLY', math_op('MULTIPLY', strip_width, chip), math_op('MULTIPLY', t_in, -1.0)))
+    section("Wear: normals")
     # Normals. Soft wear: per-point noise that fades out towards the face (blurry).
     # Sharp wear: each face of the strip takes the cell under its centre (stored per
     # face, gt_ed_cf). A chipped cell is a 45-degree chamfer: its faces lean to the
@@ -517,6 +535,7 @@ def _build_node_group():
     rough = scaled(tilt, math_op('MULTIPLY', out["Wear"], 1.2))
     base = b.lerp(nrm_smooth, n_edge, math_op('MULTIPLY', facet_on, out["Chamfer"]))
     nrm = normalize(b.vec('ADD', base, rough))
+    section("Lift and mitres (positions)")
     # Lift (float above the surface) along normals the neighbouring strips share, so
     # they meet exactly instead of leaving hairline cracks where the edge shows through:
     # at the edge along the edge normal, far enough to clear both faces by Offset; at
@@ -557,6 +576,7 @@ def _build_node_group():
     faced = store(_sock(tri.outputs, "Mesh"), "gt_ed_cf", _sock(cells.outputs, "Color"), 'FACE')
     b.link(b.vec('ADD', b.vec('ADD', lift_v, along), bite), _sock(setpos.inputs, "Offset"))
     b.column(300)
+    section("Facing and shading")
     # Strips must face the same way as the face under them (their winding depends on
     # which of the edge's two faces they lie on); back-facing ones would shade dark.
     face_n = b.node('GeometryNodeInputNormal')
@@ -580,6 +600,7 @@ def _build_node_group():
     setn = b.node('GeometryNodeSetMeshNormal', mode='FREE', domain='POINT')
     b.link(_sock(shade_e.outputs, "Mesh"), _sock(setn.inputs, "Mesh"))
     b.link(nrm, _sock(setn.inputs, "Custom Normal"))
+    section("UVs and edge mask")
     # UVs: each strip copies the UV map of the face it lies on (nearest point on that
     # face only, so seams and the other face never leak in): the textures line up.
     uv_src = b.node('GeometryNodeInputNamedAttribute', data_type='FLOAT_VECTOR')
@@ -599,6 +620,7 @@ def _build_node_group():
     # inner border; the rest of the mesh is black.
     with_uv = _sock(put_uv.outputs, "Geometry")
     masked = store(with_uv, MASK_NAME, math_op('SUBTRACT', 1.0, named("gt_ed_t", 'FLOAT')), 'POINT', 'FLOAT_COLOR')
+    section("Materials and output")
     # Material: each strip face remembers the material index of the face it lies on
     mat_src = b.node('GeometryNodeInputMaterialIndex')
     mat_s = b.node('GeometryNodeSampleIndex', domain='FACE', data_type='INT')
@@ -645,16 +667,134 @@ def _build_node_group():
     b.link(math_op('MULTIPLY', is_strip, out["Use Decal Material"]), _sock(own.inputs, "Selection"))
     b.link(out["Decal Material"], _sock(own.inputs, "Material"))
     b.link(_sock(own.outputs, "Geometry"), _sock(clean.inputs, "Geometry"))
+    # everything real at the end (instances from earlier modifiers too), so materials
+    # and the rest of the stack see plain mesh data
+    realize = b.node('GeometryNodeRealizeInstances')
+    b.link(_sock(clean.outputs, "Geometry"), _sock(realize.inputs, "Geometry"))
     gout = b.node('NodeGroupOutput')
-    b.link(_sock(clean.outputs, "Geometry"), gout.inputs[0])
+    b.link(_sock(realize.outputs, "Geometry"), gout.inputs[0])
+    _tidy(ng, sections)
     ng[VERSION_KEY] = GROUP_VERSION
     return ng
+
+
+# Layout -----------------------------------------------------------------------
+# The tree is written as expressions, so the nodes start out piled up. _tidy lays
+# it out: each section of the build (see section()) goes in its own labelled frame,
+# the frames left to right in the order of the data flow. Inside a frame, each node
+# sits one column left of its leftmost consumer and level with the nodes it feeds,
+# and a Group Input shows next to each column that reads the modifier's settings
+# (only the sockets it uses). Purely cosmetic: it never changes what is linked.
+
+_COL_GAP = 60
+_ROW_GAP = 20
+_FRAME_GAP = 260
+
+
+def _height(node):
+    """Rough height of a node as drawn (dimensions are 0 until the editor draws it)."""
+    rows = sum(1 for s in node.outputs if s.enabled and not s.hide)
+    rows += sum(1 for s in node.inputs if s.enabled and not s.hide)
+    props = sum(1 for p in node.bl_rna.properties
+                if p.type == 'ENUM' and not p.is_readonly and p.identifier not in bpy.types.Node.bl_rna.properties)
+    return 36 + 22 * rows + 26 * props
+
+
+def _local_ranks(names, consumers):
+    """0 = nothing in this section reads it; else 1 + the rank of its leftmost reader."""
+    ranks = {}
+    for name in names:
+        stack = [(name, False)]
+        while stack:
+            cur, ready = stack.pop()
+            if cur in ranks:
+                continue
+            inside = [c for c in consumers[cur] if c in names]
+            todo = [c for c in inside if c not in ranks]
+            if todo and not ready:
+                stack.append((cur, True))
+                stack.extend((c, False) for c in todo)
+                continue
+            ranks[cur] = 1 + max((ranks.get(c, 0) for c in inside), default=-1)
+    return ranks
+
+
+def _tidy(ng, sections):
+    order = [n for n in ng.nodes if n.bl_idname != 'NodeFrame']
+    starts = [start for _, start in sections]
+    where = {}
+    for i, n in enumerate(order):
+        where[n.name] = max(j for j in range(len(sections)) if starts[j] <= i)
+    gin = next(n for n in order if n.bl_idname == 'NodeGroupInput')
+    reads = [(out.identifier, link.to_socket, link.to_node.name) for out in gin.outputs for link in out.links]
+    gin_name = gin.name
+    ng.nodes.remove(gin)
+    del where[gin_name]
+    consumers = {name: set() for name in where}
+    for link in ng.links:
+        consumers[link.from_node.name].add(link.to_node.name)
+    ranks = {}
+    for k in range(len(sections)):
+        ranks.update(_local_ranks({nm for nm, kk in where.items() if kk == k}, consumers))
+    # a Group Input next to each column that reads the settings, with just those sockets
+    copies = {}
+    for ident, to_socket, reader in reads:
+        key = (where[reader], ranks[reader])
+        node = copies.get(key)
+        if node is None:
+            node = copies[key] = ng.nodes.new('NodeGroupInput')
+            where[node.name], ranks[node.name] = key[0], key[1] + 1
+            consumers[node.name] = set()
+        ng.links.new({s.identifier: s for s in node.outputs}[ident], to_socket)
+        consumers[node.name].add(reader)
+    for node in copies.values():
+        for sock in node.outputs:
+            sock.hide = not sock.is_linked
+    by = {n.name: n for n in ng.nodes}
+    x0 = 0.0
+    for k, (title, _) in enumerate(sections):
+        names = [name for name, kk in where.items() if kk == k]
+        if not names:
+            continue
+        columns = {}
+        for name in names:
+            columns.setdefault(ranks[name], []).append(by[name])
+        xs, x = {}, 0.0
+        for r in sorted(columns):
+            x -= max(n.width for n in columns[r])
+            xs[r] = x
+            x -= _COL_GAP
+        ys = {}
+        for r in sorted(columns):
+            col = columns[r]
+            wish = {}
+            for n in col:
+                t = [ys[c] for c in consumers[n.name] if c in ys]
+                wish[n.name] = sum(t) / len(t) if t else 0.0
+            col.sort(key=lambda n: -wish[n.name])
+            y_next, placed = None, []
+            for n in col:
+                y = wish[n.name] if y_next is None else min(wish[n.name], y_next)
+                placed.append((n, y))
+                y_next = y - _height(n) - _ROW_GAP
+            shift = (sum(wish[n.name] for n, _ in placed) - sum(y for _, y in placed)) / len(placed)
+            for n, y in placed:
+                ys[n.name] = y + shift
+        left, top = min(xs.values()), max(ys.values())
+        frame = ng.nodes.new('NodeFrame')
+        frame.label = title
+        frame.label_size = 32
+        for name in names:
+            n = by[name]
+            n.parent = frame
+            n.location_absolute = (x0 + xs[ranks[name]] - left, ys[name] - top)
+        x0 += -left + _FRAME_GAP
 
 
 # Bump GROUP_VERSION whenever the node tree changes: files saved with an older group
 # get it rebuilt and swapped in automatically (load, add-on enable, running the tool),
 # otherwise they would keep the old tree forever (it is reused by name).
-GROUP_VERSION = 20
+GROUP_VERSION = 21
 # Inputs whose saved value is dropped when upgrading from older versions (they had
 # no effect there, so the new default applies): {input name: first version it worked}.
 _RESET_BEFORE = {"Concave Edges": 4}
