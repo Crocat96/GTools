@@ -119,6 +119,13 @@ GUIDE = (
          "under them, or use their own with Use Decal Material + Decal Material (UV Map = the active one, editable), so textures line up across them, and they carry a "
          "colour attribute EdgeDecal_Mask: white at the edge, black at the strip's inner border and on the rest of "
          "the mesh. Use it in a material through a Color Attribute or Attribute node."),
+        ("Normal Blend", "Boolean pie: select the object(s) to blend, then the target last",
+         "Soft shading transition between separate objects that overlap (a pipe stuck into a body): near "
+         "where they meet, the selected objects take the normals of the target's surface, so the joint "
+         "shades like a smooth fillet. Live modifier, only normals change; it goes last in the stack (an "
+         "Edge Decal stays after it). Target, Distance (how far the blend reaches), Strength and Falloff "
+         "(below 1 reaches further, above 1 hugs the intersection) are in the modifier. Needs some "
+         "geometry near the joint for a smooth gradient. With one object selected the Target is picked in the modifier."),
     )),
     ("Viewport and render", (
         ("Hotkey cheatsheet", "Sidebar (N) > G-Tools (Viewport Cheatsheet option)",

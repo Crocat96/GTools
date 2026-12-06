@@ -67,6 +67,9 @@ class HP_MT_pie_boolean(Menu):
         row = col.row(align=True)
         row.scale_y=1.5
         row.operator("object.gtools_edge_decal", text="Edge Decal")
+        row = col.row(align=True)
+        row.scale_y=1.5
+        row.operator("object.gtools_normal_blend", text="Normal Blend")
 
         #Live Booleans
         split = pie.split()
