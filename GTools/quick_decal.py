@@ -29,7 +29,7 @@ from mathutils.geometry import convex_hull_2d
 
 GROUP = "GT_DecalBorder"
 MODIFIER = "Decal"
-NODE_GROUP = "GT_Decal_v5"  # v5: parallel projection along the decal up
+NODE_GROUP = "GT_Decal_v6"  # v5: parallel projection along the decal up; v6: flip / rotation
 
 
 # ---------------------------------------------------------------------------
@@ -53,6 +53,14 @@ def _build_node_group():
     s.default_value, s.min_value, s.max_value = 0.02, 0.0, 1.0
     s = face.new_socket("Decal Up", in_out='INPUT', socket_type='NodeSocketVector')
     s.default_value = (0.0, 0.0, 1.0)
+    s = face.new_socket("Flip Decal", in_out='INPUT', socket_type='NodeSocketBool')
+    s.description = "Turn the decal over (it was pressed on upside down: its back shows)"
+    s = face.new_socket("Rotation", in_out='INPUT', socket_type='NodeSocketFloat')
+    s.subtype = 'ANGLE'
+    s.description = "Spin the decal around its up, on the surface"
+    s = face.new_socket("Flip Projection", in_out='INPUT', socket_type='NodeSocketBool')
+    s.description = "Project from the other side of the surface (for targets whose normals point inwards: " \
+                    "the decal lands on the wrong side or shades dark)"
     face.new_socket("Geometry", in_out='OUTPUT', socket_type='NodeSocketGeometry')
 
     N, L = ng.nodes, ng.links
@@ -93,7 +101,15 @@ def _build_node_group():
     position = node('GeometryNodeInputPosition')
     target = node('GeometryNodeObjectInfo', transform_space='RELATIVE')
     L.new(gin.outputs["Target"], target.inputs["Object"])
-    target_normal = node('GeometryNodeInputNormal')
+    raw_normal = node('GeometryNodeInputNormal')
+    # Flip Projection: the target's normals turned around (targets with inverted normals).
+    proj_sign = node('GeometryNodeSwitch', input_type='FLOAT')
+    L.new(gin.outputs["Flip Projection"], proj_sign.inputs["Switch"])
+    proj_sign.inputs["False"].default_value = 1.0
+    proj_sign.inputs["True"].default_value = -1.0
+    signed = vmath('SCALE', raw_normal.outputs["Normal"])
+    L.new(proj_sign.outputs[0], signed.inputs["Scale"])
+    target_n = signed.outputs["Vector"]
 
     def sample(value_socket, where):
         s = node('GeometryNodeSampleNearestSurface', data_type='FLOAT_VECTOR')
@@ -110,11 +126,48 @@ def _build_node_group():
     middle = vmath('ADD', bbox.outputs["Min"], bbox.outputs["Max"])
     center = vmath('SCALE', middle.outputs["Vector"])
     center.inputs["Scale"].default_value = 0.5
-    up = vmath('NORMALIZE', sample(target_normal.outputs["Normal"], center.outputs["Vector"])).outputs["Vector"]
+    up = vmath('NORMALIZE', sample(target_n, center.outputs["Vector"])).outputs["Vector"]
+
+    def rotate(vec, rot):
+        n = node('FunctionNodeRotateVector')
+        L.new(vec, n.inputs["Vector"])
+        L.new(rot, n.inputs["Rotation"])
+        return n.outputs["Vector"]
+
+    def switch(kind, cond, if_false, if_true):
+        sw = node('GeometryNodeSwitch', input_type=kind)
+        L.new(cond, sw.inputs["Switch"])
+        for sock, value in ((sw.inputs["False"], if_false), (sw.inputs["True"], if_true)):
+            if isinstance(value, bpy.types.NodeSocket):
+                L.new(value, sock)
+            else:
+                sock.default_value = value
+        return sw.outputs[0]
+
+    def axis_angle(axis, angle):
+        rot = node('FunctionNodeAxisAngleToRotation')
+        L.new(axis, rot.inputs["Axis"])
+        L.new(angle, rot.inputs["Angle"])
+        return rot.outputs["Rotation"]
+
+    decal_up = vmath('NORMALIZE', gin.outputs["Decal Up"]).outputs["Vector"]
+    # A direction along the surface (perpendicular to its up): the axis the decal is
+    # flipped over, and the turn axis when the decal faces exactly away from the surface.
+    across_x = vmath('CROSS_PRODUCT', up)
+    across_x.inputs[1].default_value = (1.0, 0.0, 0.0)
+    across_y = vmath('CROSS_PRODUCT', up)
+    across_y.inputs[1].default_value = (0.0, 1.0, 0.0)
+    x_ok = fmath('GREATER_THAN', vmath('LENGTH', across_x.outputs["Vector"]).outputs["Value"])
+    x_ok.node.inputs[1].default_value = 0.3
+    across = vmath('NORMALIZE', switch('VECTOR', x_ok, across_y.outputs["Vector"],
+                                       across_x.outputs["Vector"])).outputs["Vector"]
 
     def rotation_between(a, b):
-        """Smallest rotation turning direction a into direction b."""
-        axis = vmath('NORMALIZE', vmath('CROSS_PRODUCT', a, b).outputs["Vector"]).outputs["Vector"]
+        """Smallest rotation turning direction a into direction b (also when they are opposite)."""
+        cross = vmath('CROSS_PRODUCT', a, b).outputs["Vector"]
+        ok = fmath('GREATER_THAN', vmath('LENGTH', cross).outputs["Value"])
+        ok.node.inputs[1].default_value = 1e-5
+        axis = vmath('NORMALIZE', switch('VECTOR', ok, across, cross)).outputs["Vector"]
         cos = vmath('DOT_PRODUCT', a, b).outputs["Value"]
         low = node('ShaderNodeMath', operation='MAXIMUM')
         L.new(cos, low.inputs[0])
@@ -130,13 +183,18 @@ def _build_node_group():
     # Lay the decal flat on the surface first: turn it (around its middle) so its own
     # up matches the surface's. A decal that sits tilted would otherwise be squashed
     # at an angle and come out oval.
-    decal_up = vmath('NORMALIZE', gin.outputs["Decal Up"]).outputs["Vector"]
+    # Plus the user's own turns: Rotation spins it around its up first; Flip Decal turns
+    # it over afterwards (180° across the surface), so its other side faces up. Flipping
+    # before laying flat would be undone by the lay-flat turn.
+    spin = axis_angle(decal_up, gin.outputs["Rotation"])
     lay_flat = rotation_between(decal_up, up)
+    flip = axis_angle(across, switch('FLOAT', gin.outputs["Flip Decal"], 0.0, 3.141592653589793))
+
+    def orient(vec):
+        return rotate(rotate(rotate(vec, spin), lay_flat), flip)
+
     rel = vmath('SUBTRACT', position.outputs["Position"], center.outputs["Vector"])
-    turned_pos = node('FunctionNodeRotateVector')
-    L.new(rel.outputs["Vector"], turned_pos.inputs["Vector"])
-    L.new(lay_flat, turned_pos.inputs["Rotation"])
-    aligned_pos = vmath('ADD', turned_pos.outputs["Vector"], center.outputs["Vector"])
+    aligned_pos = vmath('ADD', orient(rel.outputs["Vector"]), center.outputs["Vector"])
     align = node('GeometryNodeSetPosition')
     L.new(capture.outputs["Geometry"], align.inputs["Geometry"])
     L.new(aligned_pos.outputs["Vector"], align.inputs["Position"])
@@ -157,7 +215,7 @@ def _build_node_group():
     down.inputs["Scale"].default_value = -1.0
     ray = node('GeometryNodeRaycast', data_type='FLOAT_VECTOR')
     L.new(target.outputs["Geometry"], ray.inputs["Target Geometry"])
-    L.new(target_normal.outputs["Normal"], ray.inputs["Attribute"])  # smooth normal at the hit
+    L.new(target_n, ray.inputs["Attribute"])  # smooth normal at the hit
     L.new(start.outputs["Vector"], ray.inputs["Source Position"])
     L.new(down.outputs["Vector"], ray.inputs["Ray Direction"])
     length = node('ShaderNodeMath', operation='MULTIPLY')
@@ -173,7 +231,7 @@ def _build_node_group():
         return sw.outputs[0]
 
     near_point = sample(position.outputs["Position"], position.outputs["Position"])
-    near_normal = sample(target_normal.outputs["Normal"], position.outputs["Position"])
+    near_normal = sample(target_n, position.outputs["Position"])
     surface_point = pick(ray.outputs["Hit Position"], near_point)
     surface_normal = vmath('NORMALIZE', pick(ray.outputs["Attribute"], near_normal)).outputs["Vector"]
 
@@ -211,11 +269,9 @@ def _build_node_group():
     rotation = node('FunctionNodeAxisAngleToRotation')
     L.new(axis, rotation.inputs["Axis"])
     L.new(angle, rotation.inputs["Angle"])
-    laid = node('FunctionNodeRotateVector')  # first the lay-flat turn, then the surface's
-    L.new(own_normal, laid.inputs["Vector"])
-    L.new(lay_flat, laid.inputs["Rotation"])
+    laid = orient(own_normal)  # first the decal's own turns, then the surface's
     turned = node('FunctionNodeRotateVector')
-    L.new(laid.outputs["Vector"], turned.inputs["Vector"])
+    L.new(laid, turned.inputs["Vector"])
     L.new(rotation.outputs["Rotation"], turned.inputs["Rotation"])
 
     # Border: blend into the surface normal.
@@ -235,11 +291,66 @@ def _build_node_group():
     return ng
 
 
+def _is_old_group(ng):
+    return (ng.bl_idname == 'GeometryNodeTree' and ng.name != NODE_GROUP
+            and (ng.name == "GT_Decal" or ng.name.startswith("GT_Decal_v")))
+
+
 def get_node_group():
+    """The current GT_Decal group; older Quick Decal groups in the file are swapped for it
+    in every modifier (settings kept, the new inputs start at their defaults)."""
     ng = bpy.data.node_groups.get(NODE_GROUP)
-    if ng is not None and ng.bl_idname == 'GeometryNodeTree':
-        return ng
-    return _build_node_group()
+    if ng is None or ng.bl_idname != 'GeometryNodeTree':
+        ng = _build_node_group()
+    for old in [g for g in bpy.data.node_groups if _is_old_group(g)]:
+        _swap_group(old, ng)
+    return ng
+
+
+def _get(mod, identifier):
+    props = getattr(mod, "properties", None)
+    socket = getattr(getattr(props, "inputs", None), identifier, None)
+    return socket.value if socket is not None else mod[identifier]
+
+
+def _swap_group(old, new):
+    for obj in bpy.data.objects:
+        for mod in getattr(obj, "modifiers", []):
+            if mod.type != 'NODES' or mod.node_group is not old:
+                continue
+            values = {}
+            for item in old.interface.items_tree:
+                if item.item_type == 'SOCKET' and item.in_out == 'INPUT' and item.socket_type != 'NodeSocketGeometry':
+                    try:
+                        values[item.name] = _get(mod, item.identifier)
+                    except (KeyError, AttributeError, TypeError):
+                        pass
+            mod.node_group = new
+            for name, value in values.items():
+                try:
+                    _set(mod, name, value)
+                except (KeyError, AttributeError, TypeError):
+                    pass
+    if old.users == 0:
+        bpy.data.node_groups.remove(old)
+
+
+def upgrade_file():
+    if any(_is_old_group(g) for g in bpy.data.node_groups):
+        get_node_group()
+
+
+@bpy.app.handlers.persistent
+def _on_load(_dummy):
+    upgrade_file()
+
+
+def _deferred_upgrade():
+    try:
+        upgrade_file()
+    except Exception as ex:  # never break enabling the add-on
+        print(f"G-Tools Quick Decal upgrade: {ex}")
+    return None
 
 
 def _input_id(ng, name):
@@ -381,7 +492,8 @@ def _decal_up(mesh, toward):
     return axis if axis.dot(toward) >= 0 else -axis
 
 
-def make_decal(context, decal, target, offset, height, loops, blend, parent, layering=0.02):
+def make_decal(context, decal, target, offset, height, loops, blend, parent, layering=0.02,
+               flip=False, rotation=0.0, flip_projection=False):
     for poly in decal.data.polygons:
         poly.use_smooth = True
     decal.visible_shadow = False  # a decal is a surface detail: no shadow of its own
@@ -409,6 +521,9 @@ def make_decal(context, decal, target, offset, height, loops, blend, parent, lay
     _set(mod, "Border Blend", blend)
     _set(mod, "Layering", layering)
     _set(mod, "Decal Up", _decal_up(decal.data, up))
+    _set(mod, "Flip Decal", flip)
+    _set(mod, "Rotation", rotation)
+    _set(mod, "Flip Projection", flip_projection)
     # Always last (a Smooth by Angle after it would throw its normals away).
     for other in decal.modifiers:
         if other is not mod and getattr(other, "use_pin_to_last", False):
@@ -452,6 +567,16 @@ class GTOOLS_OT_quick_decal(bpy.types.Operator):
                                      "stacked in order and don't show through each other",
         default=0.02, min=0.0, max=0.2, subtype='FACTOR', options={'SKIP_SAVE'},
     )
+    flip: BoolProperty(
+        name="Flip Decal", description="Turn the decal over (it came out upside down: its back shows)",
+        default=False, options={'SKIP_SAVE'})
+    rotation: FloatProperty(
+        name="Rotation", description="Spin the decal around its up, on the surface",
+        default=0.0, subtype='ANGLE', options={'SKIP_SAVE'})
+    flip_projection: BoolProperty(
+        name="Flip Projection", description="Project from the other side of the surface (for targets whose "
+                                            "normals point inwards: the decal lands on the wrong side or shades dark)",
+        default=False, options={'SKIP_SAVE'})
     parent: BoolProperty(name="Parent to Target", default=True, options={'SKIP_SAVE'})
 
     @classmethod
@@ -468,14 +593,19 @@ class GTOOLS_OT_quick_decal(bpy.types.Operator):
             return {'CANCELLED'}
         for decal in decals:
             make_decal(context, decal, target, self.offset, self.height, self.border_loops, self.blend,
-                       self.parent, self.layering)
+                       self.parent, self.layering, self.flip, self.rotation, self.flip_projection)
         self.report({'INFO'}, f"Quick Decal: {len(decals)} decal(s) on {target.name}")
         return {'FINISHED'}
 
 
 def register():
     bpy.utils.register_class(GTOOLS_OT_quick_decal)
+    if _on_load not in bpy.app.handlers.load_post:
+        bpy.app.handlers.load_post.append(_on_load)
+    bpy.app.timers.register(_deferred_upgrade, first_interval=0.1)
 
 
 def unregister():
+    if _on_load in bpy.app.handlers.load_post:
+        bpy.app.handlers.load_post.remove(_on_load)
     bpy.utils.unregister_class(GTOOLS_OT_quick_decal)

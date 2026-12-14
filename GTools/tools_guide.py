@@ -103,7 +103,11 @@ GUIDE = (
          "Click selects that cutter to edit it; Esc goes back."),
         ("Quick Decal", "Boolean pie: select decal(s), then the target",
          "Presses objects onto a surface like decals, keeping the shading of their volume (a flattened "
-         "screw still looks round). Height, offset and how the border blends in can be adjusted."),
+         "screw still looks round). Height, offset and how the border blends in can be adjusted. If a "
+         "decal comes out wrong, the modifier (and the Adjust Last Operation panel) has Flip Decal "
+         "(turns it over when its back shows), Rotation (spins it on the surface) and Flip Projection "
+         "(for targets with inverted normals: the decal lands underneath or shades dark). Decals from "
+         "older versions get these controls when the file is opened, keeping their settings."),
         ("Panel Line", "Boolean pie: select a cutter, then the target",
          "A live panel line along where the cutter meets the surface, with a fake V-groove in the normals."),
         ("Edge Decal", "Boolean pie: select the object(s)",
