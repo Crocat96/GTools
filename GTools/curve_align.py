@@ -687,6 +687,10 @@ class GTOOLS_OT_curve_align(bpy.types.Operator):
             bpy.types.SpaceView3D.draw_handler_remove(h, 'WINDOW')
         context.workspace.status_text_set(None)
         context.area.tag_redraw()
+        # No BMesh / BMVert left on the operator: it outlives the modal (redo stack) and
+        # is freed after undo has replaced the edit-mesh, which crashed Blender.
+        self.bm = None
+        self.verts = []
 
     def _cancel_all(self, context):
         for v, co in zip(self.verts, self.original):

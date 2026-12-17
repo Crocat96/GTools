@@ -558,6 +558,13 @@ class GTOOLS_OT_smart_slide(bpy.types.Operator):
             self._draw_handle = None
         context.area.header_text_set(None)
         context.area.tag_redraw()
+        # Drop every BMesh / BMVert reference now, while the edit-mesh is alive: Blender
+        # keeps the finished operator around (redo stack) and frees it later, e.g. on
+        # Ctrl Z, after undo has replaced the edit-mesh; freeing the stale BMesh wrapper
+        # then crashed Blender.
+        self.verts = []
+        self.bmeshes = {}
+        self.ref = None
 
     def modal(self, context, event):
         if event.type == 'MOUSEMOVE':

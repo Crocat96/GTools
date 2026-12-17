@@ -75,6 +75,12 @@ operadores "smart" (extrude, bevel, delete, subdivision toggle…), dibujar prim
   aplicar en el real con copia de seguridad (`_backup` / `_restore` = `bm.clear()` + `bm.from_mesh`). Lanzar
   `Unsafe(mensaje)` para abortar limpio. Antes de `bmesh.ops.bevel`, revisar la geometría (`_local_problem`).
   Nunca `bpy.ops` dentro de ese flujo; `bm.faces.new` comprobando `bm.faces.get` para no duplicar caras.
+- **Modales de Edit Mode: no dejar BMesh / BMVert en `self` al terminar.** Blender guarda el operador acabado
+  (pila de redo) y lo libera más tarde, p. ej. en Ctrl Z, cuando el undo ya ha cambiado el edit-mesh: el wrapper
+  de Python apunta a un BMesh muerto y Blender crashea (`bpy_bmesh_dealloc`; pasó con Smart Slide en 0.9.24).
+  En el `_finish` (FINISHED y CANCELLED) poner a `None`/vacío todo lo que guarde BMesh o elementos
+  (`smart_slide`: `verts`, `bmeshes`, `ref`; `curve_align`: `bm`, `verts`). No siempre crashea (depende de si esa
+  memoria se reutilizó); para comprobarlo, contar con `gc` lo que sigue vivo tras terminar.
 - Atajos (`keymaps.py`): los nuevos van al keyconfig **addon**; los de Blender que chocan se desactivan en el
   keyconfig **user** y se restauran al cambiar ajustes o desactivar. Los modal maps van al **user** (Blender no
   admite modal en addon). `keymap_data.py` se generó comparando un export HEAVYPOLYLITE con el keymap de Blender 5.3.
